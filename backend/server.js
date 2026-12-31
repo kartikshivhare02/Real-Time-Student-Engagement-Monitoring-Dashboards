@@ -22,13 +22,19 @@ const io     = new Server(server, {
 });
 
 const PORT = process.env.PORT || 3001;
+const HOST = process.env.HOST || '0.0.0.0';
 
 // ── Middleware ───────────────────────────────────────────────
 app.use(cors());
 app.use(express.json());
 
-// Serve built frontend (optional, for production)
-// app.use(express.static(path.join(__dirname, '../frontend/dist')));
+// Serve built frontend when frontend/dist exists
+const fs = require('fs');
+const frontendDist = path.join(__dirname, '../frontend/dist');
+const hasFrontendBuild = fs.existsSync(path.join(frontendDist, 'index.html'));
+if (hasFrontendBuild) {
+  app.use(express.static(frontendDist));
+}
 
 // ── REST API ─────────────────────────────────────────────────
 app.get('/api/students', (req, res) => {
@@ -49,6 +55,14 @@ app.get('/api/student/:id', (req, res) => {
 app.get('/api/health', (req, res) => {
   res.json({ status: 'ok', uptime: process.uptime(), timestamp: Date.now() });
 });
+
+// SPA fallback for built frontend
+if (hasFrontendBuild) {
+  app.get('*', (req, res, next) => {
+    if (req.path.startsWith('/api') || req.path.startsWith('/socket.io')) return next();
+    res.sendFile(path.join(frontendDist, 'index.html'));
+  });
+}
 
 // ── Socket.IO Events ─────────────────────────────────────────
 io.on('connection', (socket) => {
@@ -138,25 +152,39 @@ setInterval(() => {
 }, 10_000);
 
 // ── Start Server ─────────────────────────────────────────────
-server.listen(PORT, '0.0.0.0', () => {
+server.listen(PORT, HOST, () => {
   const ifaces = os.networkInterfaces();
-  let lanIP = 'localhost';
-  Object.values(ifaces).forEach(list => {
-    list.forEach(iface => {
+  const candidates = [];
+  Object.entries(ifaces).forEach(([name, list]) => {
+    (list || []).forEach(iface => {
       if (iface.family === 'IPv4' && !iface.internal) {
-        lanIP = iface.address;
+        const isVirtual = /protun|vpn|tun|tap|vmware|virtualbox|vbox|wsl|hyper-v|vethernet|docker/i.test(name);
+        candidates.push({ name, address: iface.address, isVirtual });
       }
     });
   });
+  candidates.sort((a, b) => Number(a.isVirtual) - Number(b.isVirtual));
+  const primary = candidates[0]?.address || 'localhost';
 
   console.log('\n╔══════════════════════════════════════════════════╗');
   console.log('║  Student Engagement Monitor — Backend Server     ║');
   console.log('╠══════════════════════════════════════════════════╣');
   console.log(`║  Local:   http://localhost:${PORT}                  ║`);
-  console.log(`║  Network: http://${lanIP}:${PORT}               ║`);
+  console.log(`║  Network: http://${primary}:${PORT}               ║`);
+  if (candidates.length > 1) {
+    console.log('║  All detected IPv4 interfaces:                   ║');
+    candidates.forEach(c => {
+      const tag = c.isVirtual ? ' (virtual/VPN)' : '';
+      console.log(`║    - ${c.name}: http://${c.address}:${PORT}${tag}`);
+    });
+  }
+  if (!hasFrontendBuild) {
+    console.log('║  NOTE: frontend/dist not found. Run:             ║');
+    console.log('║    cd frontend && npm install && npm run build   ║');
+  }
   console.log('╠══════════════════════════════════════════════════╣');
-  console.log('║  Share the Network URL with:                     ║');
-  console.log('║    • Students  → edit agent/config.js            ║');
-  console.log('║    • Faculty   → open in browser                 ║');
+  console.log('║  Share the LAN/Wi-Fi IP with:                    ║');
+  console.log('║    • Students  → set SERVER_IP in agent/.env     ║');
+  console.log('║    • Faculty   → open URL above in browser       ║');
   console.log('╚══════════════════════════════════════════════════╝\n');
 });

@@ -1,4 +1,5 @@
 @echo off
+cd /d "%~dp0"
 title Student Engagement Monitor - Agent
 color 0A
 echo.

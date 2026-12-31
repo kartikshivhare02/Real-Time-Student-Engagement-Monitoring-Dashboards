@@ -4,86 +4,89 @@
 //  Only requires: socket.io-client
 // ─────────────────────────────────────────────────────────────
 
-const { io }       = require('socket.io-client');
-const { execSync } = require('child_process');
-const readline     = require('readline');
-const os           = require('os');
-const cfg          = require('./config');
-const { classify } = require('./classifier');
+const { io }           = require('socket.io-client');
+const { execFileSync } = require('child_process');
+const readline         = require('readline');
+const os               = require('os');
+const cfg              = require('./config');
+const { classify }     = require('./classifier');
 
 // Stable ID from hostname
 const STUDENT_ID = os.hostname().replace(/[^a-zA-Z0-9]/g, '_').toLowerCase();
 
-// ── PowerShell helpers ────────────────────────────────────────
-
-/**
- * Get system idle time in milliseconds via GetLastInputInfo.
- * Runs a tiny inline PowerShell script — no binary needed.
- */
-function getIdleTimeMs() {
-  try {
-    const ps = `
-Add-Type @"
-using System;
-using System.Runtime.InteropServices;
-public class IdleTimer {
-    [DllImport("user32.dll")]
-    static extern bool GetLastInputInfo(ref LASTINPUTINFO plii);
-    [StructLayout(LayoutKind.Sequential)]
-    struct LASTINPUTINFO { public uint cbSize; public uint dwTime; }
-    public static uint GetIdleMs() {
-        LASTINPUTINFO info = new LASTINPUTINFO();
-        info.cbSize = (uint)Marshal.SizeOf(info);
-        GetLastInputInfo(ref info);
-        return (uint)(Environment.TickCount - (int)info.dwTime);
-    }
-}
-"@
-[IdleTimer]::GetIdleMs()
-`.trim();
-    const result = execSync(`powershell -NoProfile -NonInteractive -Command "${ps.replace(/"/g, '\\"').replace(/\n/g, ' ')}"`, {
-      timeout: 4000,
-      windowsHide: true,
-    }).toString().trim();
-    const ms = parseInt(result, 10);
-    return isNaN(ms) ? 0 : ms;
-  } catch {
-    return 0;
-  }
-}
-
-/**
- * Get the foreground window process name + title via PowerShell.
- */
-function getActiveWindow() {
-  try {
-    const ps = `
+// ── PowerShell probe (EncodedCommand avoids escaping/newline bugs) ──
+const PROBE_SCRIPT = `
+$ProgressPreference = 'SilentlyContinue'
+$ErrorActionPreference = 'Stop'
 Add-Type @"
 using System;
 using System.Runtime.InteropServices;
 using System.Text;
-public class WinInfo {
-    [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
-    [DllImport("user32.dll")] public static extern int GetWindowText(IntPtr h, StringBuilder s, int n);
-    [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
+public class EngageTrackProbe {
+    [DllImport("user32.dll")]
+    static extern bool GetLastInputInfo(ref LASTINPUTINFO plii);
+    [StructLayout(LayoutKind.Sequential)]
+    struct LASTINPUTINFO { public uint cbSize; public uint dwTime; }
+    [DllImport("user32.dll")]
+    public static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")]
+    public static extern int GetWindowText(IntPtr h, StringBuilder s, int n);
+    [DllImport("user32.dll")]
+    public static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
+
+    public static uint GetIdleMs() {
+        LASTINPUTINFO info = new LASTINPUTINFO();
+        info.cbSize = (uint)Marshal.SizeOf(info);
+        GetLastInputInfo(ref info);
+        return unchecked((uint)Environment.TickCount - info.dwTime);
+    }
 }
 "@
-$hwnd = [WinInfo]::GetForegroundWindow()
+$idle = [EngageTrackProbe]::GetIdleMs()
+$hwnd = [EngageTrackProbe]::GetForegroundWindow()
 $sb = New-Object System.Text.StringBuilder 256
-[WinInfo]::GetWindowText($hwnd, $sb, 256) | Out-Null
-$pid2 = 0
-[WinInfo]::GetWindowThreadProcessId($hwnd, [ref]$pid2) | Out-Null
-$proc = Get-Process -Id $pid2 -ErrorAction SilentlyContinue
-"$($proc.Name)|$($sb.ToString())"
+[EngageTrackProbe]::GetWindowText($hwnd, $sb, 256) | Out-Null
+$pid2 = [uint32]0
+[EngageTrackProbe]::GetWindowThreadProcessId($hwnd, [ref]$pid2) | Out-Null
+$procName = ''
+if ($pid2 -ne 0) {
+    $proc = Get-Process -Id $pid2 -ErrorAction SilentlyContinue
+    if ($proc) { $procName = $proc.Name }
+}
+"$idle|$procName|$($sb.ToString())"
 `.trim();
-    const result = execSync(`powershell -NoProfile -NonInteractive -Command "${ps.replace(/"/g, '\\"').replace(/\n/g, ' ')}"`, {
-      timeout: 4000,
-      windowsHide: true,
-    }).toString().trim();
-    const [appName, ...titleParts] = result.split('|');
-    return { appName: appName || '', title: titleParts.join('|') || '' };
-  } catch {
-    return { appName: '', title: '' };
+
+const PROBE_ENCODED = Buffer.from(PROBE_SCRIPT, 'utf16le').toString('base64');
+let loggedProbeError = false;
+
+/**
+ * Sample system idle time + active foreground window in a single PowerShell call.
+ */
+function sampleActivity() {
+  if (process.platform !== 'win32') {
+    return { idleMs: 0, appName: '', title: '' };
+  }
+  try {
+    const output = execFileSync(
+      'powershell.exe',
+      ['-NoProfile', '-NonInteractive', '-EncodedCommand', PROBE_ENCODED],
+      { timeout: 8000, windowsHide: true, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }
+    ).trim();
+    const lines = output.split(/\r?\n/).filter(Boolean);
+    const lastLine = lines[lines.length - 1] || '';
+    const [idleStr, appName, ...titleParts] = lastLine.split('|');
+    const idleMs = parseInt(idleStr, 10);
+    return {
+      idleMs: Number.isNaN(idleMs) ? 0 : idleMs,
+      appName: appName || '',
+      title: titleParts.join('|') || '',
+    };
+  } catch (err) {
+    if (!loggedProbeError) {
+      console.log(`  ! Window/idle probe warning: ${err.message}`);
+      loggedProbeError = true;
+    }
+    return { idleMs: 0, appName: '', title: '' };
   }
 }
 
@@ -93,11 +96,13 @@ function prompt(q) { return new Promise(r => rl.question(q, r)); }
 
 // ── Main ──────────────────────────────────────────────────────
 async function main() {
+  const serverUrl = `http://${cfg.SERVER_IP}:${cfg.SERVER_PORT}`;
+
   console.log('\n╔══════════════════════════════════════════════════╗');
   console.log('║   EngageTrack — Student Agent                    ║');
   console.log('╚══════════════════════════════════════════════════╝');
   console.log(`  Computer ID : ${STUDENT_ID}`);
-  console.log(`  Server      : ${cfg.SERVER_IP}:${cfg.SERVER_PORT}\n`);
+  console.log(`  Server      : ${serverUrl}\n`);
 
   const name = await prompt('  Enter your Full Name : ');
   const seat = await prompt('  Enter your Seat No.  : ');
@@ -107,34 +112,20 @@ async function main() {
   const studentSeat = seat.trim() || '—';
   const studentId   = `${STUDENT_ID}_${studentName.replace(/\s+/g, '').toLowerCase()}`;
 
-  console.log(`\n  Hello, ${studentName}! Connecting to server…\n`);
+  console.log(`\n  Hello, ${studentName}! Connecting to ${serverUrl}…\n`);
 
-  const socket = io(`http://${cfg.SERVER_IP}:${cfg.SERVER_PORT}`, {
+  let heartbeatTimer = null;
+  let lastState = null;
+
+  const socket = io(serverUrl, {
     reconnectionDelay:    2000,
     reconnectionAttempts: Infinity,
   });
 
-  socket.on('connect', () => {
-    console.log(`  ✓ Connected (${socket.id})`);
-    socket.emit('agent:register', { studentId, name: studentName, seat: studentSeat });
-    startHeartbeat(socket, studentId, studentName, studentSeat);
-  });
-
-  socket.on('disconnect', (r) => console.log(`  ✗ Disconnected: ${r}. Reconnecting…`));
-  socket.on('connect_error', (e) => {
-    console.log(`  ✗ Cannot reach server: ${e.message}`);
-    console.log(`    Make sure server is running at http://${cfg.SERVER_IP}:${cfg.SERVER_PORT}`);
-  });
-}
-
-// ── Heartbeat loop ────────────────────────────────────────────
-function startHeartbeat(socket, studentId, name, seat) {
-  let lastState = null;
-
-  async function beat() {
-    const idleMs            = getIdleTimeMs();
-    const { appName, title } = getActiveWindow();
-    const state             = classify(idleMs, appName, title);
+  function sendHeartbeat() {
+    if (!socket.connected) return;
+    const { idleMs, appName, title } = sampleActivity();
+    const state = classify(idleMs, appName, title);
 
     if (state !== lastState) {
       const emoji = { active: '🟢', idle: '🟡', 'off-task': '🔴' }[state] ?? '⚪';
@@ -144,16 +135,37 @@ function startHeartbeat(socket, studentId, name, seat) {
 
     socket.emit('agent:heartbeat', {
       studentId,
-      name,
-      seat,
+      name: studentName,
+      seat: studentSeat,
       state,
-      activeWindow: `${appName} — ${title}`.slice(0, 120),
-      idleTime:     idleMs,
+      activeWindow: `${appName}${title ? ` — ${title}` : ''}`.slice(0, 120),
+      idleTime: idleMs,
     });
   }
 
-  beat();
-  setInterval(beat, cfg.HEARTBEAT_INTERVAL_MS);
+  socket.on('connect', () => {
+    console.log(`  ✓ Connected (${socket.id})`);
+    socket.emit('agent:register', { studentId, name: studentName, seat: studentSeat });
+
+    if (heartbeatTimer) {
+      clearInterval(heartbeatTimer);
+    }
+    sendHeartbeat();
+    heartbeatTimer = setInterval(sendHeartbeat, cfg.HEARTBEAT_INTERVAL_MS);
+  });
+
+  socket.on('disconnect', (r) => {
+    if (heartbeatTimer) {
+      clearInterval(heartbeatTimer);
+      heartbeatTimer = null;
+    }
+    console.log(`  ✗ Disconnected: ${r}. Reconnecting…`);
+  });
+
+  socket.on('connect_error', (e) => {
+    console.log(`  ✗ Cannot reach server: ${e.message}`);
+    console.log(`    Check SERVER_IP/SERVER_PORT in agent/.env (current: ${serverUrl})`);
+  });
 }
 
 main().catch(console.error);

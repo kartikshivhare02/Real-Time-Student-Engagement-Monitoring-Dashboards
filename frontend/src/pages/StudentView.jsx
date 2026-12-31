@@ -4,7 +4,7 @@ import { io } from 'socket.io-client';
 import { Monitor, Clock, CheckCircle, XCircle, Minus } from 'lucide-react';
 import './StudentView.css';
 
-const SOCKET_URL = import.meta.env.VITE_SERVER_URL || 'http://localhost:3001';
+const SOCKET_URL = import.meta.env.VITE_SERVER_URL || window.location.origin;
 
 const STATE_CONFIG = {
   active:       { label: 'Active',    icon: CheckCircle, color: 'var(--active)',  bg: 'var(--active-dim)' },
@@ -23,12 +23,23 @@ export default function StudentView({ user, onLogout }) {
     socket.on('connect', () => setConnected(true));
     socket.on('disconnect', () => setConnected(false));
 
+    const norm = (v) => (v || '').trim().toLowerCase();
+    const matchesMe = (record) => {
+      if (!record) return false;
+      const sameName = norm(record.name) === norm(user?.name);
+      if (!sameName) return false;
+      if (user?.seat && norm(record.seat) && norm(record.seat) !== '—') {
+        return norm(record.seat) === norm(user.seat);
+      }
+      return true;
+    };
+
     socket.on('dashboard:update', ({ data }) => {
-      if (data?.name === user?.name) setMyRecord(data);
+      if (matchesMe(data)) setMyRecord(data);
     });
 
     socket.on('dashboard:snapshot', ({ students }) => {
-      const me = students.find(s => s.name === user?.name);
+      const me = students.find(matchesMe);
       if (me) setMyRecord(me);
     });
 

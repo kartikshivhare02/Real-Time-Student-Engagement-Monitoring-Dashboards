@@ -1,163 +1,143 @@
-# Real-Time-Student-Engagement-Monitoring-Dashboards
-A real-time student engagement monitoring system that analyzes student interactions and visualizes engagement levels through an interactive dashboard for online and hybrid learning environments.
 # EngageTrack — Real-Time Student Engagement Monitor
-### College Lab Beta Deployment Guide
-Dashboard Link-https://real-time-student-mon-dashboard.netlify.app/
 
-Problem Statement
-
-In modern learning environments, it is difficult for educators to manually track student engagement effectively. Traditional methods fail to provide real-time insights into student behavior and participation. This project addresses this gap by automating engagement monitoring using data analytics and visualization.
-
-Features
-
-1.Real-time student engagement tracking
-
-2.Data preprocessing and cleaning
-
-3.AI-based classification of engagement levels
-
-4.Interactive dashboard for visualization
-
-5.Structured storage of engagement data
-
-6.Performance trend analysis over time
-
-How It Works
-
-1.Student activity data is collected from system logs
-
-2.Data is cleaned and preprocessed for consistency
-
-3.Engagement level is predicted using a classification approach
-
-4.Results are stored in the database
-
-5.Dashboard displays graphs and engagement insights
-<img width="1600" height="760" alt="image" src="https://github.com/user-attachments/assets/6507cce6-51d8-45e6-bfd2-cb9d752c9d52" />
-
-
-Results
-
-Students are categorized into engagement levels (High / Medium / Low)
-Visual analytics show participation trends
-Reports help in understanding student behavior patterns
+A real-time student engagement monitoring system that tracks student activity and visualizes engagement levels (`Active` / `Idle` / `Off-task` / `Disconnected`) through an interactive web dashboard over localhost or a local LAN/Wi-Fi network.
 
 ---
 
-## 📁 Project Structure
+## Project Structure
 
-```
-minor 6th sem/
-├── backend/     ← Server (runs on ONE PC — faculty/server PC)
-├── agent/       ← Student agent (runs on EACH student PC)
-└── frontend/    ← Web dashboard (served by backend, opened in browser)
+```text
+Real-Time-Student-Engagement-Monitoring-Dashboards/
+├── backend/     ← Express + Socket.IO server (runs on Faculty PC, serves frontend/dist)
+│   └── .env     ← PORT, HOST
+├── agent/       ← Windows student agent (runs on Student PC)
+│   └── .env     ← SERVER_IP, SERVER_PORT, heartbeat & idle thresholds
+└── frontend/    ← React + Vite web dashboard (built into frontend/dist)
+    └── .env     ← Optional VITE_SERVER_URL override
 ```
 
 ---
 
-## 🚀 Setup Instructions
+## Prerequisites
 
-### Prerequisites
-- **Node.js v18+** installed on all PCs ([nodejs.org](https://nodejs.org))
-- All PCs on the **same LAN/Wi-Fi** network
+- **Node.js v18+** on both PCs ([nodejs.org](https://nodejs.org))
+- For the 2-PC setup: both PCs on the **same Wi-Fi/LAN** network (and not isolated by guest/college Wi-Fi AP isolation)
+- Note: The student agent uses Windows PowerShell (`GetLastInputInfo` / `GetForegroundWindow`) with **zero native npm modules** (`socket.io-client` only).
 
 ---
 
-## Step 1 — Start the Backend Server (Faculty PC only)
+## `.env` Configuration Reference
 
-```bash
-cd "minor 6th sem/backend"
+| File | Purpose | Key Settings |
+|---|---|---|
+| `backend/.env` | Faculty server bind address & port | `PORT=3001`, `HOST=0.0.0.0` |
+| `agent/.env` | Student agent target server & thresholds | `SERVER_IP=192.168.1.6` (or `127.0.0.1` on same PC), `SERVER_PORT=3001` |
+| `frontend/.env` | Optional override for Socket.IO URL | Leave `VITE_SERVER_URL=` blank so the UI auto-connects to the host serving it |
+
+> **Important:** Ignore VPN/virtual adapters (like `ProTUN`, `WSL`, `VirtualBox`, `Docker`). Use the **Wi-Fi** or **Ethernet** IPv4 address shown by `ipconfig`.
+
+---
+
+## Option A — Two-PC Setup (1 Faculty PC + 1 Student PC on LAN/Wi-Fi)
+
+### 1. Faculty PC (Server + Dashboard)
+
+Open PowerShell in the project folder:
+
+```powershell
+# 1. Install dependencies (first time only)
+cd backend
 npm install
+cd ..\frontend
+npm install
+npm run build
+cd ..
+
+# 2. Allow inbound connections on port 3001 (Run PowerShell as Administrator)
+netsh advfirewall firewall add rule name="EngageTrack" dir=in action=allow protocol=TCP localport=3001
+
+# 3. Start the backend server (also serves the built frontend)
+cd backend
 node server.js
 ```
 
-When it starts, it will show:
-```
-║  Network: http://192.168.x.x:3001  ║
+When the server starts, note the **Wi-Fi / Ethernet** URL printed under `All detected IPv4 interfaces` (for example `http://192.168.1.6:3001`).
+
+Open the Faculty Dashboard in your browser:
+- On the Faculty PC: `http://localhost:3001`
+- Select **Faculty** and enter your name.
+
+> **Tip:** If you are running a VPN (e.g., ProtonVPN/ProTUN), either turn it off or make sure you share the **Wi-Fi/Ethernet** IP, not the VPN IP.
+
+### 2. Student PC (Connectivity Check + Agent)
+
+First verify the Student PC can reach the Faculty PC by opening this in a browser on the Student PC:
+
+```text
+http://<FACULTY_IP>:3001/api/health
 ```
 
-**Note this IP address** — you'll need it for Step 2.
+It should return `{"status":"ok",...}`. If it times out, check Windows Firewall on the Faculty PC and verify both PCs are on the same non-isolated network.
+
+Then configure and start the agent on the Student PC:
+
+1. Edit `agent/.env` on the Student PC:
+   ```env
+   SERVER_IP=<FACULTY_IP>
+   SERVER_PORT=3001
+   ```
+2. Double-click `agent\start.bat` (or run `node agent.js` inside `agent/`).
+   - First run installs `socket.io-client` automatically.
+   - Enter the student's **Full Name** and **Seat No.**
+3. *(Optional)* To view their own status, the student opens `http://<FACULTY_IP>:3001` in their browser, selects **Student**, and enters the **same Name and Seat No.**
 
 ---
 
-## Step 2 — Configure Student Agents
+## Option B — Single-PC Test (Student + Faculty on `localhost`)
 
-On **each student PC**, open `agent/config.js` and change:
+1. Set `SERVER_IP=127.0.0.1` in `agent/.env`.
+2. Start the server (after running `npm run build` in `frontend/` once):
+   ```powershell
+   cd backend
+   node server.js
+   ```
+3. In a second terminal, run the student agent:
+   ```powershell
+   cd agent
+   node agent.js
+   ```
+4. Open `http://localhost:3001` in your browser, pick **Faculty**, and enter your name. The student appears within 5 seconds.
 
-```js
-SERVER_IP: '192.168.1.100',   // ← Replace with the IP from Step 1
-```
-
----
-
-## Step 3 — Start Agent on Student PCs
-
-Students simply **double-click `agent/start.bat`**.
-
-The first run will auto-install dependencies (takes ~30 seconds).  
-Then the student enters their name and seat number.
-
----
-
-## Step 4 — Open Faculty Dashboard
-
-On the faculty PC (or any PC on the LAN), open a browser and go to:
-
-```
-http://localhost:3001      (on faculty PC)
-http://192.168.x.x:3001   (on any other PC)
-```
-
-Select **Faculty** role and enter your name.
+*(Optional dev mode with hot reload: keep `backend/node server.js` running, run `npm run dev` inside `frontend/`, and open `http://localhost:5173`. `vite.config.js` proxies `/api` and `/socket.io` to `http://localhost:3001`.)*
 
 ---
 
-## 🎨 Color Coding
+## Color Coding
 
 | Color | State | Meaning |
 |---|---|---|
-| 🟢 Green | Active | Working in VS Code, terminal, compiler, etc. |
-| 🟡 Yellow | Idle | No keyboard/mouse for 2+ minutes |
-| 🔴 Red | Off-task | Idle 5+ min, or YouTube/social media open |
-| ⚫ Grey | Disconnected | Agent stopped/crashed |
+| Green | Active | Working in VS Code, terminal, compiler, or other non-distracting app |
+| Yellow | Idle | No keyboard/mouse input for 2+ minutes (`IDLE_THRESHOLD_MS`) |
+| Red | Off-task | Idle 5+ minutes (`OFFTASK_THRESHOLD_MS`), or browser title matches distraction keywords |
+| Grey | Disconnected | Agent stopped or lost connection |
 
 ---
 
-## ⚙️ Customization
+## Customization
 
-Edit `agent/classifier.js` to add more:
-- **Coding apps** → goes in the `CODING_APPS` array
-- **Distracting sites** → goes in the `OFFTASK_TITLE_KEYWORDS` array
-
-Edit `agent/config.js` to change:
-- `HEARTBEAT_INTERVAL_MS` — how often agents send updates (default: 5s)
-- `IDLE_THRESHOLD_MS` — time before marking Idle (default: 2 min)
-- `OFFTASK_THRESHOLD_MS` — time before marking Off-task (default: 5 min)
+- **Tracked apps / distraction keywords:** Edit `CODING_APPS` and `OFFTASK_TITLE_KEYWORDS` in `agent/classifier.js`.
+- **Thresholds & server address:** Edit `agent/.env` (loaded automatically by `agent/config.js`).
+- **Backend port:** Edit `PORT` in `backend/.env` and update `SERVER_PORT` in `agent/.env` to match.
 
 ---
 
-## 🛠️ Troubleshooting
+## Troubleshooting
 
 | Problem | Fix |
 |---|---|
-| Agent can't connect | Check SERVER_IP in `agent/config.js`. Make sure the backend is running. |
-| Student doesn't appear on dashboard | Wait 10s after agent starts. Check firewall allows port 3001. |
-| `active-win` install error | Run `npm install --ignore-scripts` in the agent folder. |
-| Port 3001 in use | Edit `backend/.env`: change `PORT=3001` to another port. |
-
----
-
-## 📡 Port Firewall (Windows)
-
-Run this on the **faculty/server PC** to allow incoming connections:
-
-```powershell
-netsh advfirewall firewall add rule name="EngageTrack" dir=in action=allow protocol=TCP localport=3001
-```
-
----
-
-## 👥 Team
-
-Built as a Minor Project — 6th Semester  
-Real-Time Student Engagement Monitoring Dashboard
+| Agent prints `Cannot reach server` | Verify `SERVER_IP` and `SERVER_PORT` in `agent/.env`. Test `http://<FACULTY_IP>:3001/api/health` from the Student PC browser. |
+| Student PC can't reach `api/health` | Run the firewall rule command on the Faculty PC (as Admin), confirm both PCs are on the same LAN/Wi-Fi (not a guest/AP-isolated network), and use the Wi-Fi IP instead of any VPN IP. |
+| Dashboard shows blank page or `Cannot GET /` | Run `cd frontend && npm install && npm run build`, then restart `node server.js` inside `backend/`. |
+| Student View stuck on "Waiting for agent data…" | Enter the same Name (and Seat No., if provided) in the browser as in `agent/start.bat`. |
+| Port 3001 already in use | Change `PORT` in `backend/.env` and `SERVER_PORT` in `agent/.env`. |
+| Students disappear after server restart | Expected — `backend/studentManager.js` stores session data in memory. |
